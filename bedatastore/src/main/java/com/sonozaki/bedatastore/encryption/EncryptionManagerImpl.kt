@@ -2,7 +2,7 @@ package com.sonozaki.bedatastore.encryption
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import java.io.IOException
+import androidx.datastore.core.CorruptionException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.KeyStoreException
@@ -33,18 +33,20 @@ internal class EncryptionManagerImpl : EncryptionManager {
         return header + nonce + cipher.doFinal(bytes)
     }
 
+    // These are malformed on-disk bytes, not a transient storage or Keystore failure.
+    // AndroidX only invokes the caller's corruption handler for CorruptionException.
     override fun decrypt(alias: String, data: ByteArray): ByteArray =
         when (data.firstOrNull()) {
             GCM_V1 -> decryptGcm(alias, data, GCM_HEADER.size)
             GCM_V1_PADDED -> decryptGcm(alias, data, GCM_PADDED_HEADER.size)
             LEGACY_IV_SIZE.toByte() -> decryptLegacy(alias, data)
-            else -> throw IOException("Unknown encrypted file format")
+            else -> throw CorruptionException("Unknown encrypted file format")
         }
 
     private fun decryptGcm(alias: String, data: ByteArray, headerSize: Int): ByteArray {
         val ciphertextStart = headerSize + GCM_NONCE_SIZE
         if (data.size < ciphertextStart + GCM_TAG_SIZE || data.size % 2 != 0) {
-            throw IOException("Invalid AES-GCM file length")
+            throw CorruptionException("Invalid AES-GCM file length")
         }
         val cipher = Cipher.getInstance(GCM_TRANSFORMATION)
         val parameters = GCMParameterSpec(GCM_TAG_SIZE * Byte.SIZE_BITS, data, headerSize, GCM_NONCE_SIZE)
@@ -57,7 +59,7 @@ internal class EncryptionManagerImpl : EncryptionManager {
         val ciphertextStart = 1 + LEGACY_IV_SIZE
         val ciphertextSize = data.size - ciphertextStart
         if (ciphertextSize <= 0 || ciphertextSize % LEGACY_IV_SIZE != 0) {
-            throw IOException("Invalid legacy encrypted file length")
+            throw CorruptionException("Invalid legacy encrypted file length")
         }
         val cipher = Cipher.getInstance(LEGACY_TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, requireKey(alias), IvParameterSpec(data, 1, LEGACY_IV_SIZE))

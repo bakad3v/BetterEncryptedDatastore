@@ -275,6 +275,31 @@ class DataStoreFailureTest {
         assertEquals(42, fixture.open(this).dataStore.data.first())
     }
 
+    // A caller who explicitly supplies a corruption handler can recover a torn file.
+    // Test reads and updates independently, and reopen to verify a durable encrypted write.
+    @Test
+    fun truncatedCiphertextCanBeRecoveredOnReadAndUpdate() = runTest {
+        for (update in listOf(false, true)) {
+            val fixture = EncryptedStoreFixture(files.root.resolve("truncated-$update.store"))
+            val initial = fixture.open(this)
+            initial.dataStore.updateData { 7 }
+            initial.close()
+            val damaged = fixture.file.readBytes().let { it.copyOf(it.size - 1) }
+            fixture.file.writeBytes(damaged)
+            var recoveries = 0
+            val opened = fixture.open(this, corruptionHandler = ReplaceFileCorruptionHandler {
+                recoveries++
+                41
+            })
+            val value = if (update) opened.dataStore.updateData { it + 1 } else opened.dataStore.data.first()
+            assertEquals(if (update) 42 else 41, value)
+            assertEquals(1, recoveries)
+            assertEquals(value, fixture.encryptedSerializer.decryptAndDeserialize(fixture.file.readBytes()))
+            opened.close()
+            assertEquals(value, fixture.open(this).dataStore.data.first())
+        }
+    }
+
     private fun unexpectedRecovery() = ReplaceFileCorruptionHandler<Int> {
         throw AssertionError("A temporary failure must never invoke corruption recovery", it)
     }

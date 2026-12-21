@@ -19,7 +19,9 @@ package com.sonozaki.bedatastore.datastore
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.core.Serializer
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -198,15 +200,39 @@ class AndroidKeystoreDataStoreTest {
         val error = runCatching { open().data.first() }.exceptionOrNull()
         assertTrue(
             "Expected AES-GCM authentication to fail, got $error",
-            error is AEADBadTagException,
+            error is CorruptionException && generateSequence<Throwable>(error) { it.cause }.any { it is AEADBadTagException },
         )
         assertArrayEquals(tampered, file.readBytes())
     }
 
-    private fun open(deviceProtected: Boolean = false): DataStore<String> {
+    // Exercise the production header reader and Keystore path, including an empty
+    // existing file. Recovery is opt-in and the replacement must remain readable.
+    @Test
+    fun malformedFileHeadersCanBeRecoveredWithAnExplicitHandler() = runBlocking<Unit> {
+        val file = context.dataStoreFile(fileName, false)
+        file.parentFile?.mkdirs()
+        for (invalid in listOf(byteArrayOf(), byteArrayOf(99), byteArrayOf(1), byteArrayOf(16))) {
+            file.writeBytes(invalid)
+            var recoveries = 0
+            val store = open(corruptionHandler = ReplaceFileCorruptionHandler {
+                recoveries++
+                "recovered"
+            })
+            assertEquals("recovered", store.data.first())
+            assertEquals(1, recoveries)
+            closeLatest()
+            assertEquals("recovered", open().data.first())
+            closeLatest()
+        }
+    }
+
+    private fun open(
+        deviceProtected: Boolean = false,
+        corruptionHandler: ReplaceFileCorruptionHandler<String>? = null,
+    ): DataStore<String> {
         val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         scopes.add(scope)
-        return with(StoreHolder(fileName, alias, deviceProtected, scope)) { context.store }
+        return with(StoreHolder(fileName, alias, deviceProtected, scope, corruptionHandler)) { context.store }
     }
 
     private suspend fun closeLatest() = scopes.last().coroutineContext.job.cancelAndJoin()
@@ -216,6 +242,7 @@ class AndroidKeystoreDataStoreTest {
         alias: String,
         deviceProtected: Boolean,
         scope: CoroutineScope,
+        corruptionHandler: ReplaceFileCorruptionHandler<String>?,
     ) {
         val Context.store by encryptedDataStore(
             fileName,
@@ -223,6 +250,7 @@ class AndroidKeystoreDataStoreTest {
             scope = scope,
             alias = alias,
             isDBA = deviceProtected,
+            corruptionHandler = corruptionHandler,
         )
     }
 
