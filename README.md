@@ -43,7 +43,7 @@ Add the dependency to your module's `build.gradle.kts`.
 
 ```kotlin
 dependencies {
-    implementation("com.github.bakad3v:BetterEncryptedDatastore:1.1.3.0")
+    implementation("com.github.bakad3v:BetterEncryptedDatastore:1.1.3.1")
 }
 ```
 
